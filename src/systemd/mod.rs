@@ -23,6 +23,7 @@ pub struct UnitStatus {
     pub load_state: String,
     pub active_state: String,
     pub sub_state: String,
+    pub unit_file_state: Option<String>,
     pub main_pid: Option<u32>,
     pub n_restarts: u32,
     pub active_enter_monotonic_us: Option<u64>,

@@ -109,6 +109,19 @@ sudo rustpm init --name myapp --bin /opt/myapp/myapp --port 3000 \
 right away. Omit `--env-file` when the app does not need one, or run `sudo rustpm
 init` with no flags to fill in the settings interactively.
 
+To register and start a binary in one command, use `start` with `--name`.
+The binary path can be relative to your current directory:
+
+```sh
+sudo rustpm start ./myapp --name myapp --port 3000 \
+  --cwd /opt/myapp --arg=--config --arg=/opt/myapp/config.toml
+```
+
+Both `init` and `start --name` accept `--cwd` and a repeatable `--arg`.
+Pass each argument separately, using `--arg=VALUE` for values that start with `-`.
+Without `--cwd`, the service runs from its install directory.
+Use `rustpm start myapp` for a service that is already registered.
+
 ### 2. Check status
 
 ```sh
@@ -130,7 +143,16 @@ rustpm list
 | `mem` | Resident memory used by the service process. |
 | `pid` | Main PID reported by systemd. |
 
-Add `--json` for machine-readable output (`rustpm list --json`).
+Use `rustpm list --wide` to show four more columns:
+
+| Column | Meaning |
+| --- | --- |
+| `port` | Configured HTTP health-check port. |
+| `boot` | systemd unit file state, such as `enabled`, `disabled`, or `masked`. |
+| `user` | Configured service account (defaults to `root` when unset). |
+| `health` | Cached result from the optional metrics agent: `healthy`, `unhealthy`, `stale`, or `-` when unavailable. Results older than 30 seconds or from before the current run are stale. Listing never sends health-check requests. |
+
+Use `rustpm list --json` for scripts or `rustpm list --wide --json` for the extra fields.
 
 ### 3. Read logs
 
@@ -207,6 +229,9 @@ requires membership in the `systemd-journal` group and a fresh login.
 | `init` | | Create a service unit and metadata; optionally start it. |
 | `list` | `ls`, `status` | Show services in a PM2-style status table. |
 | `start` | | Start a service, an ID, or `all`. |
+| `start <binary> --name <name>` | | Register a binary, enable it at boot, and start it. |
+| `pid` | | Print the main PID for a service name or ID. Fails if there is no main process. |
+| `signal` | | Send a Linux signal to the main process via `systemctl`, e.g. `sudo rustpm signal myapp SIGUSR1`. |
 | `stop` | | Stop a service, an ID, or `all`. |
 | `restart` | | Restart a service, an ID, or `all`. |
 | `reload` | | Send SIGHUP to a service for a graceful reload. |
@@ -252,8 +277,10 @@ Advanced environment overrides: `RUSTPM_CONFIG_DIR`, `RUSTPM_UNIT_DIR`,
 | `--install-dir` | `init` | Directory for deploy/rollback binaries. |
 | `--force` | `init` | Overwrite existing metadata and unit files. |
 | `--start` | `init` | Start the service after installing it. |
+| `--cwd`, `--arg` | `init`, `start --name` | Set the working directory and pass literal arguments to the binary. |
 | `--no-sudo` | `init` | Do not re-exec through sudo when not root. |
 | `--no-cpu` | `list` | Skip the 500 ms CPU sampling window. |
+| `--wide` | `list` | Include configured port and user, systemd boot state, and cached health. |
 | `--lines N`, `-n N` | `logs` | Number of historical lines (default: 100). |
 | `--since VALUE` | `logs` | journalctl-style time filter, e.g. `1h`, `today`. |
 | `--err` | `logs` | Show only error and more severe messages. |

@@ -47,16 +47,73 @@ pub async fn run(cli: Cli) -> Result<()> {
             cmd_list(&paths, args, backend_choice, &systemctl, color, json).await
         }
         Command::Start(args) => {
+            if let Some(name) = args.name {
+                let bin = std::path::absolute(&args.target)?;
+                deploy::ensure_regular_executable(&bin)
+                    .map_err(|error| ExitError::usage(format!("{error:#}")))?;
+                return cmd_init(
+                    &paths,
+                    InitArgs {
+                        name: Some(name),
+                        bin: Some(bin),
+                        port: args.port,
+                        health_path: args.health_path,
+                        user: args.user,
+                        env_file: args.env_file,
+                        cwd: args.cwd,
+                        args: args.args,
+                        start: true,
+                        ..InitArgs::default()
+                    },
+                    backend_choice,
+                    color,
+                )
+                .await;
+            }
             ensure_privileges(&paths, env_no_sudo(), "start")?;
             cmd_lifecycle(
                 &paths,
-                args,
+                TargetArgs {
+                    target: args.target,
+                },
                 Lifecycle::Start,
                 backend_choice,
                 &systemctl,
                 color,
             )
             .await
+        }
+        Command::Pid(args) => {
+            let service = config::resolve_one(&paths, &args.name)?;
+            let backend = create_backend(backend_choice, &systemctl).await?;
+            let pid = backend
+                .status(&service.name)
+                .await?
+                .main_pid
+                .with_context(|| format!("{} has no running main process", service.name))?;
+            println!("{pid}");
+            Ok(())
+        }
+        Command::Signal(args) => {
+            ensure_privileges(&paths, env_no_sudo(), "signal")?;
+            let _lock = lock_registry(&paths)?;
+            let service = config::resolve_one(&paths, &args.name)?;
+            let unit = crate::systemd::unit_name(&service.name);
+            let output = tokio::process::Command::new(&systemctl)
+                .args(["kill", "--kill-who=main"])
+                .arg(format!("--signal={}", args.signal))
+                .arg(&unit)
+                .output()
+                .await
+                .with_context(|| format!("failed to execute {systemctl}"))?;
+            if !output.status.success() {
+                bail!(
+                    "systemctl kill {unit}: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+            println!("sent {} to {}", args.signal, service.name);
+            Ok(())
         }
         Command::Stop(args) => {
             ensure_privileges(&paths, env_no_sudo(), "stop")?;
@@ -265,6 +322,8 @@ async fn cmd_init(
     let service = ServiceConfig {
         name: name.clone(),
         bin,
+        cwd: args.cwd,
+        args: args.args,
         install_dir,
         env_file,
         user: Some(user),
@@ -431,7 +490,7 @@ async fn cmd_list(
         if json {
             println!("[]");
         } else {
-            print_rows(&[], color);
+            print_rows(&[], color, args.wide);
         }
         return Ok(());
     }
@@ -447,57 +506,72 @@ async fn cmd_list(
         );
     }
     let first: Vec<Option<CgroupSample>> = statuses.iter().map(cgroup::read_sample).collect();
-    let mut rows = Vec::with_capacity(configs.len());
-
-    if args.no_cpu || first.iter().all(Option::is_none) {
-        for (config, status) in configs.iter().zip(statuses.iter()) {
-            let sample = first[rows.len()].as_ref();
-            rows.push(ServiceRow {
-                name: config.name.clone(),
-                status: status.clone(),
-                cpu_percent: None,
-                memory_bytes: sample.map(|sample| sample.memory_bytes).unwrap_or(0),
-                health: None,
-                port: config.port,
-                bin: config.bin.clone(),
-            });
-        }
+    let elapsed = if args.no_cpu || first.iter().all(Option::is_none) {
+        None
     } else {
         let started = Instant::now();
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let elapsed = started.elapsed();
-        for (index, (config, status)) in configs.iter().zip(statuses.iter()).enumerate() {
-            let second = cgroup::read_sample(status);
-            let cpu_percent = match (first[index].as_ref(), second.as_ref()) {
-                (Some(a), Some(b)) => Some(cgroup::cpu_percent(
-                    b.cpu_usage_usec.saturating_sub(a.cpu_usage_usec),
-                    elapsed,
-                )),
-                _ => None,
-            };
-            let memory_bytes = second
-                .as_ref()
-                .or(first[index].as_ref())
-                .map(|sample| sample.memory_bytes)
-                .unwrap_or(0);
-            rows.push(ServiceRow {
-                name: config.name.clone(),
-                status: status.clone(),
-                cpu_percent,
-                memory_bytes,
-                health: None,
-                port: config.port,
-                bin: config.bin.clone(),
-            });
-        }
+        Some(started.elapsed())
+    };
+    let store = MetricStore::new(&paths.state_dir);
+    let mut rows = Vec::with_capacity(configs.len());
+    for ((config, status), first) in configs.into_iter().zip(statuses).zip(first) {
+        let second = elapsed.and_then(|_| cgroup::read_sample(&status));
+        let cpu_percent = match (first.as_ref(), second.as_ref(), elapsed) {
+            (Some(a), Some(b), Some(elapsed)) => Some(cgroup::cpu_percent(
+                b.cpu_usage_usec.saturating_sub(a.cpu_usage_usec),
+                elapsed,
+            )),
+            _ => None,
+        };
+        let health = if args.wide {
+            cached_health(&store, &config.name, &status)
+        } else {
+            None
+        };
+        rows.push(ServiceRow {
+            name: config.name,
+            status,
+            cpu_percent,
+            memory_bytes: second.or(first).map_or(0, |sample| sample.memory_bytes),
+            health,
+            port: config.port,
+            user: config.user,
+            bin: config.bin,
+        });
     }
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&json_rows(&rows))?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json_rows(&rows, args.wide))?
+        );
     } else {
-        print_rows(&rows, color);
+        print_rows(&rows, color, args.wide);
     }
     Ok(())
+}
+
+fn cached_health(store: &MetricStore, name: &str, status: &UnitStatus) -> Option<&'static str> {
+    if status.state() != crate::systemd::ServiceState::Online {
+        return None;
+    }
+    let now = now_ms();
+    let sample = store
+        .load_health(name, Duration::from_secs(86_400))
+        .into_iter()
+        .filter(|sample| sample.ts_ms <= now)
+        .max_by_key(|sample| sample.ts_ms)?;
+    let age_ms = now - sample.ts_ms;
+    Some(
+        if age_ms > 30_000 || age_ms >= status.uptime_secs().saturating_mul(1000) {
+            "stale"
+        } else if sample.ok {
+            "healthy"
+        } else {
+            "unhealthy"
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1260,16 +1334,21 @@ async fn cmd_daemon(
                     timeout_secs: config.health.timeout_secs.min(interval.as_secs()),
                     ..config.health
                 };
-                (config.name, probe.check(&health_config, config.port).await)
+                let started = now_ms();
+                (
+                    config.name,
+                    started,
+                    probe.check(&health_config, config.port).await,
+                )
             });
         }
         while let Some(result) = probes.join_next().await {
-            let (name, health) = result?;
+            let (name, started, health) = result?;
             store
                 .append_health(
                     &name,
                     &HealthSample {
-                        ts_ms: now_ms(),
+                        ts_ms: started,
                         latency_ms: health.latency_ms,
                         ok: health.ok,
                         status: health.status,
@@ -1331,7 +1410,7 @@ _rustpm() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="init list ls status start stop restart reload enable disable delete logs monit deploy rollback doctor info completions daemon"
+    commands="init list ls status start pid signal stop restart reload enable disable delete logs monit deploy rollback doctor info completions daemon"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
         return 0
@@ -1356,6 +1435,8 @@ _rustpm() {
     'init:Create and optionally start a managed service'
     'list:Show managed services (aliases: ls, status)'
     'start:Start a service'
+    'pid:Print the main PID'
+    'signal:Send a signal to the main process'
     'stop:Stop a service'
     'restart:Restart a service'
     'reload:Reload a service'
@@ -1394,6 +1475,8 @@ complete -c rustpm -n '__fish_use_subcommand' -a list -d 'List services'
 complete -c rustpm -n '__fish_use_subcommand' -a ls -d 'List services'
 complete -c rustpm -n '__fish_use_subcommand' -a status -d 'List services'
 complete -c rustpm -n '__fish_use_subcommand' -a start -d 'Start a service'
+complete -c rustpm -n '__fish_use_subcommand' -a pid -d 'Print the main PID'
+complete -c rustpm -n '__fish_use_subcommand' -a signal -d 'Send a signal to the main process'
 complete -c rustpm -n '__fish_use_subcommand' -a stop -d 'Stop a service'
 complete -c rustpm -n '__fish_use_subcommand' -a restart -d 'Restart a service'
 complete -c rustpm -n '__fish_use_subcommand' -a reload -d 'Reload a service'

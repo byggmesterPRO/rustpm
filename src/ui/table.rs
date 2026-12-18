@@ -7,7 +7,6 @@ use serde::Serialize;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use crate::health::HealthResult;
 use crate::metrics::{format_bytes, format_uptime};
 use crate::systemd::{ServiceState, UnitStatus};
 
@@ -17,8 +16,9 @@ pub struct ServiceRow {
     pub status: UnitStatus,
     pub cpu_percent: Option<f64>,
     pub memory_bytes: u64,
-    pub health: Option<HealthResult>,
+    pub health: Option<&'static str>,
     pub port: u16,
+    pub user: Option<String>,
     pub bin: PathBuf,
 }
 
@@ -44,7 +44,15 @@ struct JsonRow<'a> {
     pid: Option<u32>,
     port: u16,
     bin: String,
-    health: Option<String>,
+    health: Option<&'static str>,
+    #[serde(flatten)]
+    wide: Option<WideJsonRow<'a>>,
+}
+
+#[derive(Serialize)]
+struct WideJsonRow<'a> {
+    boot: Option<&'a str>,
+    user: &'a str,
 }
 
 /// Width of a line as a terminal would render it, ignoring ANSI escape sequences.
@@ -152,9 +160,9 @@ fn cpu_cell(cpu_percent: Option<f64>, color: bool) -> Cell {
     cell
 }
 
-fn build_row(id: usize, row: &ServiceRow, color: bool) -> Vec<Cell> {
+fn build_row(id: usize, row: &ServiceRow, color: bool, wide: bool) -> Vec<Cell> {
     let restarts = row.status.n_restarts;
-    vec![
+    let mut cells = vec![
         right_cell(id.to_string(), color, Some(Color::DarkGrey), false),
         {
             let cell = Cell::new(&row.name);
@@ -192,10 +200,19 @@ fn build_row(id: usize, row: &ServiceRow, color: bool) -> Vec<Cell> {
             Some(Color::DarkGrey),
             false,
         ),
-    ]
+    ];
+    if wide {
+        cells.extend([
+            right_cell(row.port.to_string(), color, None, false),
+            Cell::new(row.status.unit_file_state.as_deref().unwrap_or("-")),
+            Cell::new(row.user.as_deref().unwrap_or("root")),
+            Cell::new(row.health.unwrap_or("-")),
+        ]);
+    }
+    cells
 }
 
-fn render_at_width(rows: &[ServiceRow], color: bool, width: Option<u16>) -> String {
+fn render_at_width(rows: &[ServiceRow], color: bool, wide: bool, width: Option<u16>) -> String {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL)
@@ -214,7 +231,7 @@ fn render_at_width(rows: &[ServiceRow], color: bool, width: Option<u16>) -> Stri
         table.set_width(width);
     }
 
-    table.set_header(vec![
+    let mut headers = vec![
         header_cell("id", color, CellAlignment::Right),
         header_cell("name", color, CellAlignment::Left),
         header_cell("status", color, CellAlignment::Left),
@@ -223,29 +240,38 @@ fn render_at_width(rows: &[ServiceRow], color: bool, width: Option<u16>) -> Stri
         header_cell("cpu", color, CellAlignment::Right),
         header_cell("mem", color, CellAlignment::Right),
         header_cell("pid", color, CellAlignment::Right),
-    ]);
+    ];
+    if wide {
+        headers.extend([
+            header_cell("port", color, CellAlignment::Right),
+            header_cell("boot", color, CellAlignment::Left),
+            header_cell("user", color, CellAlignment::Left),
+            header_cell("health", color, CellAlignment::Left),
+        ]);
+    }
+    table.set_header(headers);
 
     for (id, row) in rows.iter().enumerate() {
-        table.add_row(build_row(id, row, color));
+        table.add_row(build_row(id, row, color, wide));
     }
 
     table.to_string()
 }
 
-pub fn render_table(rows: &[ServiceRow], color: bool) -> String {
-    let natural = render_at_width(rows, color, None);
+pub fn render_table(rows: &[ServiceRow], color: bool, wide: bool) -> String {
+    let natural = render_at_width(rows, color, wide, None);
     let natural_width = natural.lines().map(visible_width).max().unwrap_or(0);
     // Only re-render when the table would actually overflow; comfy-table then wraps the
     // widest cells rather than letting the terminal hard-wrap the borders.
     match terminal_width() {
         Some(terminal) if natural_width > usize::from(terminal) => {
-            render_at_width(rows, color, Some(terminal))
+            render_at_width(rows, color, wide, Some(terminal))
         }
         _ => natural,
     }
 }
 
-pub fn json_rows(rows: &[ServiceRow]) -> serde_json::Value {
+pub fn json_rows(rows: &[ServiceRow], wide: bool) -> serde_json::Value {
     let values: Vec<JsonRow<'_>> = rows
         .iter()
         .enumerate()
@@ -260,7 +286,11 @@ pub fn json_rows(rows: &[ServiceRow]) -> serde_json::Value {
             pid: row.status.main_pid,
             port: row.port,
             bin: row.bin.to_string_lossy().into_owned(),
-            health: row.health.as_ref().map(|health| health.describe()),
+            health: row.health,
+            wide: wide.then(|| WideJsonRow {
+                boot: row.status.unit_file_state.as_deref(),
+                user: row.user.as_deref().unwrap_or("root"),
+            }),
         })
         .collect();
     serde_json::to_value(values).unwrap_or(serde_json::Value::Array(Vec::new()))
@@ -283,12 +313,12 @@ pub fn color_enabled(no_color: bool) -> bool {
     !no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
 }
 
-pub fn print_rows(rows: &[ServiceRow], color: bool) {
+pub fn print_rows(rows: &[ServiceRow], color: bool, wide: bool) {
     if rows.is_empty() {
         println!("No managed services. Create one with `sudo rustpm init --name myapp --bin /opt/myapp/myapp`.");
         return;
     }
-    println!("{}", render_table(rows, color));
+    println!("{}", render_table(rows, color, wide));
 }
 
 #[cfg(test)]
@@ -313,6 +343,7 @@ mod tests {
             memory_bytes: 48 * 1024 * 1024,
             health: None,
             port: 3000,
+            user: None,
             bin: PathBuf::from("/opt/myapp/myapp"),
         }
     }
@@ -353,7 +384,7 @@ mod tests {
 
     #[test]
     fn table_has_pm2_columns() {
-        let rendered = render_table(&[row()], false);
+        let rendered = render_table(&[row()], false, false);
         for column in [
             "id", "name", "status", "uptime", "restarts", "cpu", "mem", "pid",
         ] {
@@ -373,8 +404,8 @@ mod tests {
         for color in [false, true] {
             for width in [None, Some(40), Some(60), Some(200)] {
                 let rendered = match width {
-                    Some(width) => render_at_width(&fleet(), color, Some(width)),
-                    None => render_table(&fleet(), color),
+                    Some(width) => render_at_width(&fleet(), color, false, Some(width)),
+                    None => render_table(&fleet(), color, false),
                 };
                 let widths: Vec<usize> = rendered.lines().map(visible_width).collect();
                 assert!(
@@ -387,12 +418,12 @@ mod tests {
 
     #[test]
     fn colored_table_emits_styling() {
-        let rendered = render_table(&fleet(), true);
+        let rendered = render_table(&fleet(), true, false);
         assert!(
             rendered.contains('\u{1b}'),
             "expected ANSI styling: {rendered}"
         );
-        let plain = render_table(&fleet(), false);
+        let plain = render_table(&fleet(), false, false);
         assert!(!plain.contains('\u{1b}'), "expected plain output: {plain}");
     }
 
@@ -405,10 +436,27 @@ mod tests {
 
     #[test]
     fn json_uses_stable_shape() {
-        let value = json_rows(&[row()]);
+        let value = json_rows(&[row()], false);
         assert_eq!(value[0]["name"], "myapp");
         assert_eq!(value[0]["status"], "online");
         assert_eq!(value[0]["cpu_percent"], 1.2);
         assert_eq!(value[0]["memory_bytes"], 48 * 1024 * 1024);
+        assert!(value[0].get("user").is_none());
+    }
+
+    #[test]
+    fn wide_list_includes_extra_metadata() {
+        let mut service = row();
+        service.status.unit_file_state = Some("enabled".into());
+        service.health = Some("healthy");
+        let rows = [service];
+        let rendered = render_table(&rows, false, true);
+        for value in ["3000", "enabled", "root", "healthy"] {
+            assert!(rendered.contains(value));
+        }
+        let json = json_rows(&rows, true);
+        assert_eq!(json[0]["boot"], "enabled");
+        assert_eq!(json[0]["user"], "root");
+        assert_eq!(json[0]["health"], "healthy");
     }
 }

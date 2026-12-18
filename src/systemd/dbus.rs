@@ -118,6 +118,11 @@ mod imp {
                 load_state,
                 active_state,
                 sub_state,
+                unit_file_state: unit_proxy
+                    .get_property::<String>("UnitFileState")
+                    .await
+                    .ok()
+                    .filter(|state| !state.is_empty()),
                 main_pid: (main_pid > 0).then_some(main_pid),
                 n_restarts,
                 active_enter_monotonic_us: (active_enter > 0).then_some(active_enter),

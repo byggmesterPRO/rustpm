@@ -4,8 +4,8 @@ use std::process::Command;
 
 use super::{unit_name, BoxFuture, SystemdBackend, UnitStatus};
 
-const SHOW_PROPERTIES: &str = "LoadState,ActiveState,SubState,MainPID,NRestarts,\
-ActiveEnterTimestampMonotonic,ControlGroup,ExecMainStatus,ExecMainCode,Result,LimitNOFILE,LimitNOFILESoft";
+const SHOW_PROPERTIES: &str = "LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,\
+ ActiveEnterTimestampMonotonic,ControlGroup,ExecMainStatus,ExecMainCode,Result,LimitNOFILE,LimitNOFILESoft";
 
 #[derive(Clone, Debug)]
 pub struct ShellBackend {
@@ -162,6 +162,7 @@ fn parse_show_output(name: &str, output: &str) -> UnitStatus {
             "LoadState" => status.load_state = value.to_string(),
             "ActiveState" => status.active_state = value.to_string(),
             "SubState" => status.sub_state = value.to_string(),
+            "UnitFileState" => status.unit_file_state = (!value.is_empty()).then(|| value.into()),
             "MainPID" => status.main_pid = parse_pid(value),
             "NRestarts" => status.n_restarts = value.parse().unwrap_or(0),
             "ActiveEnterTimestampMonotonic" => {

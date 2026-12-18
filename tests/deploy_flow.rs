@@ -165,6 +165,8 @@ fn config(root: &Path) -> ServiceConfig {
     ServiceConfig {
         name: "myapp".to_string(),
         bin: install.join("myapp"),
+        cwd: None,
+        args: Vec::new(),
         install_dir: install,
         env_file: None,
         user: None,

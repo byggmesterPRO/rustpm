@@ -16,22 +16,28 @@ pub fn generate_unit(config: &ServiceConfig, _global: &GlobalConfig, hardening: 
     if let Some(user) = &config.user {
         writeln!(out, "User={user}").unwrap();
     }
+    let cwd = config.cwd.clone().unwrap_or_else(|| config.install_dir());
     writeln!(
         out,
         "WorkingDirectory={}",
-        config
-            .install_dir()
-            .display()
-            .to_string()
-            .replace('%', "%%")
+        cwd.display().to_string().replace('%', "%%")
     )
     .unwrap();
-    writeln!(
-        out,
-        "ExecStart={}",
-        quote_value(&config.bin.display().to_string())
-    )
-    .unwrap();
+    let executable = quote_value(&config.bin.display().to_string());
+    if config.args.is_empty() {
+        writeln!(out, "ExecStart={executable}").unwrap();
+    } else {
+        // The ':' prefix disables systemd environment substitution in literal argv.
+        write!(out, "ExecStart=:{executable}").unwrap();
+        for arg in &config.args {
+            if arg == ";" {
+                write!(out, " \\;").unwrap();
+            } else {
+                write!(out, " {}", quote_value(arg)).unwrap();
+            }
+        }
+        writeln!(out).unwrap();
+    }
     writeln!(out, "ExecReload=/bin/kill -HUP $MAINPID").unwrap();
     if let Some(env_file) = &config.env_file {
         writeln!(
@@ -124,6 +130,8 @@ mod tests {
         ServiceConfig {
             name: "myapp".to_string(),
             bin: PathBuf::from("/opt/myapp/myapp"),
+            cwd: None,
+            args: Vec::new(),
             install_dir: PathBuf::from("/opt/myapp"),
             env_file: Some(PathBuf::from("/opt/myapp/.env")),
             user: Some("ec2-user".to_string()),
@@ -175,6 +183,20 @@ mod tests {
         config.bin = PathBuf::from("/opt/my app/my app");
         let unit = generate_unit(&config, &GlobalConfig::default(), true);
         assert!(unit.contains("ExecStart=\"/opt/my app/my app\""));
+    }
+
+    #[test]
+    fn unit_preserves_literal_launch_arguments() {
+        let mut config = config();
+        config.cwd = Some(PathBuf::from("/srv/my app/%data"));
+        config.args = ["--config", "a b", "$HOME/%i", "", ";", r#"a\b"c"#]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let unit = generate_unit(&config, &GlobalConfig::default(), true);
+        assert!(unit.contains("WorkingDirectory=/srv/my app/%%data\n"));
+        assert!(unit
+            .contains(r#"ExecStart=:/opt/myapp/myapp --config "a b" "$HOME/%%i" "" \; "a\\b\"c""#));
     }
 
     #[test]

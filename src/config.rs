@@ -102,6 +102,10 @@ fn default_interval() -> u64 {
 pub struct ServiceConfig {
     pub name: String,
     pub bin: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
     #[serde(default)]
     pub install_dir: PathBuf,
     #[serde(default)]
@@ -192,6 +196,7 @@ impl ServiceConfig {
         for path in [&self.bin, &self.install_dir]
             .into_iter()
             .chain(self.env_file.iter())
+            .chain(self.cwd.iter())
         {
             if !path.to_str().is_some_and(|text| {
                 !text.chars().any(char::is_control)
@@ -209,6 +214,16 @@ impl ServiceConfig {
                 "install_dir must be an absolute path, got {}",
                 self.install_dir().display()
             );
+        }
+        if self.cwd.as_ref().is_some_and(|cwd| !cwd.is_absolute()) {
+            bail!("cwd must be an absolute path");
+        }
+        if self
+            .args
+            .iter()
+            .any(|arg| arg.chars().any(char::is_control))
+        {
+            bail!("launch arguments must not contain control characters");
         }
         if let Some(env_file) = &self.env_file {
             if !env_file.is_absolute() {
@@ -468,6 +483,8 @@ mod tests {
         ServiceConfig {
             name: "myapp".to_string(),
             bin: PathBuf::from("/opt/myapp/myapp"),
+            cwd: None,
+            args: Vec::new(),
             install_dir: PathBuf::from("/opt/myapp"),
             env_file: Some(PathBuf::from("/opt/myapp/.env")),
             user: Some("ec2-user".to_string()),

@@ -284,7 +284,7 @@ pub async fn verify_binary(binary: &Path, configured_args: &[String]) -> Result<
     Ok(())
 }
 
-fn ensure_regular_executable(path: &Path) -> Result<()> {
+pub(crate) fn ensure_regular_executable(path: &Path) -> Result<()> {
     let metadata = fs::metadata(path).with_context(|| format!("cannot stat {}", path.display()))?;
     if !metadata.is_file() {
         bail!("{} is not a regular file", path.display());

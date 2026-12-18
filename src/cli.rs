@@ -78,8 +78,14 @@ pub enum Command {
     #[command(alias = "ls", alias = "status")]
     List(ListArgs),
 
-    /// Start one service, an id, or all services.
-    Start(TargetArgs),
+    /// Start an existing service, or register and start a binary with --name.
+    Start(StartArgs),
+
+    /// Print the main PID of a service.
+    Pid(NameArgs),
+
+    /// Send a signal to the main process of a service.
+    Signal(SignalArgs),
 
     /// Stop one service, an id, or all services.
     Stop(TargetArgs),
@@ -124,7 +130,7 @@ pub enum Command {
     Daemon(DaemonArgs),
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct InitArgs {
     /// Service name (lowercase letters, digits, '-' and '_'). Prompted if omitted.
     #[arg(long)]
@@ -145,6 +151,14 @@ pub struct InitArgs {
     /// Unix user that runs the service.
     #[arg(long)]
     pub user: Option<String>,
+
+    /// Absolute working directory (defaults to the install directory).
+    #[arg(long)]
+    pub cwd: Option<PathBuf>,
+
+    /// Argument passed literally to the service binary; repeat for each argument.
+    #[arg(long = "arg", allow_hyphen_values = true)]
+    pub args: Vec<String>,
 
     /// Directory where deploy/rollback place the binary (default: binary parent).
     #[arg(long)]
@@ -184,6 +198,53 @@ pub struct ListArgs {
     /// Skip the 500 ms CPU sampling window (fast startup).
     #[arg(long)]
     pub no_cpu: bool,
+
+    /// Include configured port and user, systemd boot state, and cached health.
+    #[arg(long)]
+    pub wide: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StartArgs {
+    /// Service name, numeric ID, "all", or a binary path when using --name.
+    pub target: String,
+
+    /// Register the binary under this service name before starting it.
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// Port used for HTTP health checks.
+    #[arg(long, requires = "name", value_parser = clap::value_parser!(u16).range(1..))]
+    pub port: Option<u16>,
+
+    /// HTTP readiness path for the new service.
+    #[arg(long, requires = "name")]
+    pub health_path: Option<String>,
+
+    /// Unix user that runs the new service.
+    #[arg(long, requires = "name")]
+    pub user: Option<String>,
+
+    /// Absolute path to a systemd environment file for the new service.
+    #[arg(long, requires = "name")]
+    pub env_file: Option<PathBuf>,
+
+    /// Absolute working directory of the new service.
+    #[arg(long, requires = "name")]
+    pub cwd: Option<PathBuf>,
+
+    /// Argument passed literally to the service binary; repeat for each argument.
+    #[arg(long = "arg", requires = "name", allow_hyphen_values = true)]
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct SignalArgs {
+    /// Service name or numeric ID.
+    pub name: String,
+
+    /// Linux signal name (for example SIGUSR1) or number.
+    pub signal: String,
 }
 
 #[derive(Debug, Args)]
