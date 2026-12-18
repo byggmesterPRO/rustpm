@@ -1,5 +1,9 @@
 # rustpm
 
+<p align="center">
+  <img src="docs/rustpm-logo.svg" alt="rustpm logo: terminal prompt and process gear" width="128">
+</p>
+
 **A PM2-style process manager for Rust services on Linux, powered by systemd.**
 
 [![CI](https://github.com/talha-shah2031/rustpm/actions/workflows/release.yml/badge.svg)](https://github.com/talha-shah2031/rustpm/actions/workflows/release.yml)
