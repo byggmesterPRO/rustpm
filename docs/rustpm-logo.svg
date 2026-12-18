@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160" role="img" aria-labelledby="title desc">
+  <title id="title">rustpm logo</title>
+  <desc id="desc">A terminal prompt inside a Rust-orange process gear.</desc>
+  <rect x="4" y="4" width="152" height="152" rx="38" fill="#171D27"/>
+  <path d="M73 20h14l3 12a49 49 0 0 1 10 4l10-7 10 10-7 10a49 49 0 0 1 4 10l12 3v14l-12 3a49 49 0 0 1-4 10l7 10-10 10-10-7a49 49 0 0 1-10 4l-3 12H73l-3-12a49 49 0 0 1-10-4l-10 7-10-10 7-10a49 49 0 0 1-4-10l-12-3V62l12-3a49 49 0 0 1 4-10l-7-10 10-10 10 7a49 49 0 0 1 10-4l3-12Z" fill="#E9682C"/>
+  <circle cx="80" cy="69" r="35" fill="#171D27"/>
+  <path d="m61 57 15 12-15 12" fill="none" stroke="#F5F7FA" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M82 82h17" fill="none" stroke="#8FD694" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="111" cy="112" r="8" fill="#8FD694"/>
+  <path d="m97 91 10 14" fill="none" stroke="#8FD694" stroke-width="4" stroke-linecap="round"/>
+</svg>
